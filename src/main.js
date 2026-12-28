@@ -314,6 +314,16 @@ function suggestName(item) {
   return last;
 }
 
+async function ensurePersistentStorage() {
+  try {
+    if (navigator.storage?.persist && !(await navigator.storage.persisted())) {
+      await navigator.storage.persist();
+    }
+  } catch {
+    // Best effort: a denied request leaves the default best-effort quota.
+  }
+}
+
 async function opfsDir() {
   const root = await navigator.storage.getDirectory();
   return root.getDirectoryHandle("ziggota-tmp", { create: true });
@@ -383,6 +393,9 @@ function serviceWorkerForStreams() {
         return reg.active ?? reg.waiting ?? null;
       } catch {
         streamWorkerPromise = null;
+        if (canOpfs) {
+          els.caps.textContent = "Streaming downloads via browser storage (OPFS) · then the browser save dialog";
+        }
         return null;
       }
     })();
@@ -608,6 +621,10 @@ async function downloadOne(c, item, dirHandle, saveHandle, signal) {
   } else if (canSw && await swStreamDownload(c, item, signal)) {
     // Saved by the browser's download manager via the service worker stream.
   } else if (canOpfs) {
+    // Browsers that cannot register the worker (single-file page copied without
+    // ziggota-sw.js) still stream through OPFS; persistent storage raises the
+    // quota ceiling where the browser grants it.
+    await ensurePersistentStorage();
     const handle = await opfsTempHandle(item);
     let wrote = false;
     try {

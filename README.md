@@ -48,8 +48,9 @@ npm run build:single   # writes ziggota.html (~8.0 MB)
 it is the whole app in one file — drop it on any static host. Serve it over HTTP(S):
 the file pickers and WebCrypto are unavailable on `file://`. Upload support is stripped
 from this build (the SDK's upload worker would need a second copy of the WASM); every
-download path is intact. Keep `ziggota-sw.js` next to it: browsers without the File
-System Access API use that worker to stream large downloads to disk.
+download path is intact. Alone, it falls back to OPFS for browsers without the File
+System Access API; browsers refuse to register an inline service worker, so put
+`ziggota-sw.js` next to it to stream arbitrarily large files without a storage quota.
 
 ## Notes
 
