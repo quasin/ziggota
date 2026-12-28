@@ -429,7 +429,7 @@ async function downloadOne(c, item, saveHandle, signal) {
   paint(item);
 }
 
-async function runItem(item) {
+async function runItem(item, { auto = false } = {}) {
   if (running) return;
   running = true;
   runController = new AbortController();
@@ -438,9 +438,11 @@ async function runItem(item) {
 
   try {
     // Ask for the destination before awaiting anything else: the picker needs
-    // the click's user activation, and connect() spends it.
+    // the click's user activation, and connect() spends it. An automatic start
+    // from URL parameters has no activation at all, so it skips the picker and
+    // stages through OPFS (or the buffered fallback).
     let saveHandle = null;
-    if (canPickFile) {
+    if (canPickFile && !auto) {
       try {
         saveHandle = await window.showSaveFilePicker({
           id: "ziggota-save",
@@ -542,7 +544,18 @@ const fromUrl = addressFromUrl();
 if (fromUrl) els.src.value = fromUrl;
 const nameFromUrl = paramFromUrl("name", "filename");
 if (nameFromUrl) els.name.value = nameFromUrl;
-if (fromUrl || nameFromUrl) setStatus("Details loaded from URL. Press Save….");
 
 render();
 if (canOpfs) purgeOpfs();
+
+if (fromUrl) {
+  // Opened with an address in the URL: start the download right away.
+  setStatus("Starting download from URL…");
+  prepareSingle(fromUrl)
+    .then((item) => {
+      if (item) return runItem(item, { auto: true });
+    })
+    .catch((err) => setStatus(describeError(err), "error"));
+} else if (nameFromUrl) {
+  setStatus("Details loaded from URL. Press Save….");
+}
