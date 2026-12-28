@@ -17,10 +17,9 @@ public files are free.
   with bounded memory (no 1 GB buffering), honouring subdirectories from the manifest.
 - Files download one at a time; each row shows progress, speed and ETA, and the run
   can be cancelled.
-- Browsers without the File System Access API (Firefox, older Safari) stream each file
-  through a service worker attachment (`ziggota-sw.js`), so the browser's download
-  manager writes it directly to disk with no memory or storage-quota limit. OPFS is
-  kept only as a fallback when service workers are unavailable.
+- Browsers without the File System Access API (Firefox, older Safari) stream through
+  the origin-private file system (OPFS) and then trigger a normal browser download,
+  so large files do not hit the 1 GB in-memory buffering cap.
 
 ## Run it
 
@@ -48,9 +47,7 @@ npm run build:single   # writes ziggota.html (~8.0 MB)
 it is the whole app in one file — drop it on any static host. Serve it over HTTP(S):
 the file pickers and WebCrypto are unavailable on `file://`. Upload support is stripped
 from this build (the SDK's upload worker would need a second copy of the WASM); every
-download path is intact. Alone, it falls back to OPFS for browsers without the File
-System Access API; browsers refuse to register an inline service worker, so put
-`ziggota-sw.js` next to it to stream arbitrarily large files without a storage quota.
+download path is intact.
 
 ## Notes
 
