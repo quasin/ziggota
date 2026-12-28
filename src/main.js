@@ -330,15 +330,13 @@ async function dropOpfsEntry(handle) {
 
 // OPFS entries cannot be removed while the browser is still reading the File
 // handed to the download manager (Chrome fails the read with NotFoundError), so
-// temp files live for the session and older leftovers are purged on next load.
-async function purgeStaleOpfs(maxAgeMs = 24 * 60 * 60 * 1000) {
+// temp files live for the run. Every page load and every new download run clears
+// the whole temp folder so leftovers never eat into the storage quota.
+async function purgeOpfs() {
   try {
     const dir = await opfsDir();
-    const cutoff = Date.now() - maxAgeMs;
     for await (const handle of dir.values()) {
-      if (handle.kind !== "file") continue;
-      const file = await handle.getFile().catch(() => null);
-      if (!file || file.lastModified < cutoff) await dir.removeEntry(handle.name).catch(() => {});
+      if (handle.kind === "file") await dir.removeEntry(handle.name).catch(() => {});
     }
   } catch {
     // OPFS may be unavailable or evicted; nothing to clean.
@@ -500,6 +498,7 @@ async function runItems(queue, dirHandle) {
       }
     }
 
+    if (canOpfs) await purgeOpfs();
     setStatus("Connecting to Autonomi mainnet…");
     const c = await connect();
 
@@ -586,4 +585,4 @@ els.caps.textContent = canPipe && canPickDir
       : "No streaming support: files are buffered in memory (1 GB cap) then downloaded";
 
 render();
-if (canOpfs) purgeStaleOpfs();
+if (canOpfs) purgeOpfs();
