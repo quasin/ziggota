@@ -17,8 +17,9 @@ public files are free.
   with bounded memory (no 1 GB buffering), honouring subdirectories from the manifest.
 - Files download in parallel (1–6 at a time); each row shows progress, speed and ETA,
   and the run can be cancelled.
-- Browsers without the File System Access API fall back to a buffered download with
-  an ordinary browser save.
+- Browsers without the File System Access API (Firefox, older Safari) stream through
+  the origin-private file system (OPFS) and then trigger a normal browser download,
+  so large files do not hit the 1 GB in-memory buffering cap.
 
 ## Run it
 
@@ -39,7 +40,7 @@ alongside the JS.
 ## Single-file build
 
 ```bash
-npm run build:single   # writes ziggota.html (~7.7 MB)
+npm run build:single   # writes ziggota.html (~8.0 MB)
 ```
 
 `ziggota.html` embeds the CSS, the app bundle and the 6 MB WASM core as a data URL, so
@@ -50,6 +51,6 @@ download path is intact.
 
 ## Notes
 
-The browser SDK is experimental and pinned to `0.1.5`; the pinned WASM must match the
+The browser SDK is experimental and pinned to `0.2.0`; the pinned WASM must match the
 node protocol version it was built against. Private files are not supported here —
 they need a DataMap, which this UI does not take.

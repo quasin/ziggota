@@ -10,7 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@withautonomi/ant-browser-sdk": "0.1.5"
+    "@withautonomi/ant-browser-sdk": "0.2.0"
   },
   "devDependencies": {
     "vite": "^7.1.0"

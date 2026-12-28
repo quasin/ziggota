@@ -35,8 +35,15 @@ let runController = null;
 let running = false;
 
 const caps = getBrowserCapabilities();
-const canStream = caps.operations.streamAndSave.available;
+const canPickFile = typeof window.showSaveFilePicker === "function";
 const canPickDir = typeof window.showDirectoryPicker === "function";
+// pipeTo's requirements (bounded streaming) are what writeInWindows needs; it does
+// not call streamAndSave, whose default path also requires the save picker.
+const canPipe = caps.operations.pipeTo.available;
+// Browsers without the File System Access API (Firefox, older Safari) can still
+// stream to disk: stage the file in the origin-private file system, then hand the
+// browser a File-backed download, which stays out of page memory.
+const canOpfs = canPipe && typeof navigator?.storage?.getDirectory === "function";
 
 // ---------- formatting ----------
 
@@ -303,6 +310,42 @@ function suggestName(item) {
   return last;
 }
 
+async function opfsDir() {
+  const root = await navigator.storage.getDirectory();
+  return root.getDirectoryHandle("ziggota-tmp", { create: true });
+}
+
+async function opfsTempHandle(item) {
+  const dir = await opfsDir();
+  return dir.getFileHandle(`${item.id}-${Date.now()}-${safePath(item).at(-1)}`, { create: true });
+}
+
+async function dropOpfsEntry(handle) {
+  try {
+    const dir = await opfsDir();
+    await dir.removeEntry(handle.name);
+  } catch {
+    // Already gone or OPFS unavailable.
+  }
+}
+
+// OPFS entries cannot be removed while the browser is still reading the File
+// handed to the download manager (Chrome fails the read with NotFoundError), so
+// temp files live for the session and older leftovers are purged on next load.
+async function purgeStaleOpfs(maxAgeMs = 24 * 60 * 60 * 1000) {
+  try {
+    const dir = await opfsDir();
+    const cutoff = Date.now() - maxAgeMs;
+    for await (const handle of dir.values()) {
+      if (handle.kind !== "file") continue;
+      const file = await handle.getFile().catch(() => null);
+      if (!file || file.lastModified < cutoff) await dir.removeEntry(handle.name).catch(() => {});
+    }
+  } catch {
+    // OPFS may be unavailable or evicted; nothing to clean.
+  }
+}
+
 async function fileHandleFor(dirHandle, item) {
   const parts = safePath(item);
   const last = parts.pop();
@@ -311,7 +354,7 @@ async function fileHandleFor(dirHandle, item) {
   return dir.getFileHandle(last, { create: true });
 }
 
-async function anchorSave(blob, name) {
+async function anchorSave(blob, name, revokeMs = 60_000) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -319,7 +362,7 @@ async function anchorSave(blob, name) {
   document.body.append(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  setTimeout(() => URL.revokeObjectURL(url), revokeMs);
 }
 
 // The SDK's pipeTo()/streamAndSave() is a single pass: one chunk the browser's
@@ -393,12 +436,27 @@ async function downloadOne(c, item, dirHandle, saveHandle, signal) {
   item.message = "Opening…";
   paint(item);
 
-  if (canStream) {
-    const handle = saveHandle ?? (dirHandle ? await fileHandleFor(dirHandle, item) : null);
+  if (saveHandle || dirHandle || canOpfs) {
+    let handle = saveHandle ?? (dirHandle ? await fileHandleFor(dirHandle, item) : null);
+    let staged = false;
     if (!handle) {
-      throw new Error("No destination chosen: pick a folder, or save files one at a time.");
+      handle = await opfsTempHandle(item);
+      staged = true;
     }
-    await writeInWindows(c, item, handle, signal);
+    let wrote = false;
+    try {
+      await writeInWindows(c, item, handle, signal);
+      wrote = true;
+    } finally {
+      // A failed/cancelled stage is never handed to the browser, so remove it.
+      if (staged && !wrote) await dropOpfsEntry(handle);
+    }
+    if (staged) {
+      // Hand the browser a File backed by OPFS storage; it triggers its own
+      // download/save without the whole file passing through page memory. The
+      // OPFS entry stays alive: the browser reads the File after this click.
+      anchorSave(await handle.getFile(), suggestName(item), 30 * 60_000);
+    }
   } else {
     // No File System Access API: buffered download, still memory-capped by the SDK.
     const result = await c.download(item.source, {
@@ -432,7 +490,7 @@ async function runItems(queue, dirHandle) {
     // Ask for the destination before awaiting anything else: the picker needs
     // the click's user activation, and connect() spends it.
     let saveHandle = null;
-    if (canStream && !dirHandle && total === 1) {
+    if (canPickFile && !dirHandle && total === 1) {
       try {
         saveHandle = await window.showSaveFilePicker({
           id: "ziggota-save",
@@ -526,10 +584,13 @@ els.clear.addEventListener("click", () => {
   setStatus("");
 });
 
-els.caps.textContent = canStream
-  ? canPickDir
-    ? "Streaming downloads · one folder prompt for the whole queue"
-    : "Streaming downloads · one save dialog per file"
-  : "No File System Access API: files are buffered in memory (1 GB cap) then downloaded";
+els.caps.textContent = canPipe && canPickDir
+  ? "Streaming downloads · one folder prompt for the whole queue"
+  : canPipe && canPickFile
+    ? "Streaming downloads · one save dialog per file"
+    : canOpfs
+      ? "Streaming downloads via browser storage (OPFS) · then the browser save dialog"
+      : "No streaming support: files are buffered in memory (1 GB cap) then downloaded";
 
 render();
+if (canOpfs) purgeStaleOpfs();
