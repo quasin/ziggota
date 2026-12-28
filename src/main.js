@@ -8,6 +8,7 @@ import {
 const $ = (sel) => document.querySelector(sel);
 const els = {
   src: $("#src"),
+  name: $("#name"),
   save: $("#save"),
   caps: $("#caps"),
   list: $("#list"),
@@ -143,9 +144,15 @@ async function prepareSingle(text) {
   }
 
   items.length = 0;
-  const item = makeItem({ name: line.slice(-16), path: line, source: parsed.address });
+  const customName = els.name.value.trim();
+  const item = makeItem({
+    name: customName || line.slice(-16),
+    path: customName || line,
+    source: parsed.address,
+  });
   items.push(item);
   els.src.value = "";
+  els.name.value = "";
   render();
   return item;
 }
@@ -497,16 +504,23 @@ els.clear.addEventListener("click", () => {
   if (running) return;
   items.length = 0;
   els.src.value = "";
+  els.name.value = "";
   render();
   setStatus("");
 });
 
-function addressFromUrl() {
+function paramFromUrl(...keys) {
   const params = new URLSearchParams(location.search);
-  for (const key of ["address", "file", "src", "url"]) {
+  for (const key of keys) {
     const value = params.get(key);
     if (value && value.trim()) return value.trim();
   }
+  return "";
+}
+
+function addressFromUrl() {
+  const fromQuery = paramFromUrl("address", "file", "src", "url");
+  if (fromQuery) return fromQuery;
   if (location.hash.length > 1) {
     const raw = location.hash.slice(1);
     try {
@@ -525,10 +539,10 @@ els.caps.textContent = canPipe && canPickFile
     : "No streaming support: file is buffered in memory (1 GB cap) then downloaded";
 
 const fromUrl = addressFromUrl();
-if (fromUrl) {
-  els.src.value = fromUrl;
-  setStatus("Address loaded from URL. Press Save….");
-}
+if (fromUrl) els.src.value = fromUrl;
+const nameFromUrl = paramFromUrl("name", "filename");
+if (nameFromUrl) els.name.value = nameFromUrl;
+if (fromUrl || nameFromUrl) setStatus("Details loaded from URL. Press Save….");
 
 render();
 if (canOpfs) purgeOpfs();
