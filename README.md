@@ -10,16 +10,14 @@ public files are free.
 
 ## What it does
 
-- Paste a public address, an `ant://<address>` link, or an `ant://manifest/…` link —
-  one per line — or open a `.ant` manifest file.
-- Manifest links are decoded offline: the file list appears before any network call.
-- **Download all…** asks for a folder once, then streams every file straight to disk
-  with bounded memory (no 1 GB buffering), honouring subdirectories from the manifest.
-- Files download one at a time; each row shows progress, speed and ETA, and the run
-  can be cancelled.
+- Paste one public address or `ant://<address>` link and press **Save…**.
+- The file streams straight to disk with bounded memory (no 1 GB buffering); manifest
+  links and `.ant` manifests are not accepted — only a single file at a time.
+- The row shows progress, speed and ETA, and the download can be cancelled.
 - Browsers without the File System Access API (Firefox, older Safari) stream through
   the origin-private file system (OPFS) and then trigger a normal browser download,
-  so large files do not hit the 1 GB in-memory buffering cap.
+  so large files do not hit the 1 GB in-memory buffering cap. OPFS temp files are
+  cleared on every page load and before every new download run.
 
 ## Run it
 

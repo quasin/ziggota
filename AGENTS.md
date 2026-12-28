@@ -21,7 +21,7 @@ running a real download (see "Smoke test").
 ## Layout
 
     index.html            markup only; all behaviour lives in src/main.js
-    src/main.js           client lifecycle, queue, download orchestration, DOM updates
+    src/main.js           client lifecycle, download orchestration, DOM updates
     src/style.css         dark theme, CSS custom properties on :root
     vite.config.js        optimizeDeps.exclude for the SDK (required — see Pitfalls)
     dist/                 build output, generated; never edit by hand
@@ -32,11 +32,11 @@ running a real download (see "Smoke test").
 - Build DOM with `createElement` + `textContent`. Never pass network-supplied strings
   (`entry.path`, progress `message`) through `innerHTML`.
 - Items move through `queued | running | done | error | cancelled`; `paint(item)` is the
-  only function that renders an item's state.
+  only function that renders an item's state. The UI handles a single file at a time;
+  manifest links and `.ant` manifests are rejected.
 - Report failures through `describeError()`, which prints `AutonomiError.code` rather
   than a stack trace; keep user-facing error text code-first.
-- File names go through `safeSegment()` / `safePath()`; manifest paths are recreated as
-  nested directories instead of being flattened.
+- File names go through `safeSegment()` / `safePath()` so paths cannot traverse.
 - SDK-facing fields stay camelCase (`contentType`, `knownSize`); snake_case belongs to
   the Rust wire only.
 - Commit messages are plain imperative sentences ("Update README.md"); no Conventional
@@ -63,8 +63,8 @@ running a real download (see "Smoke test").
   the OPFS entry alive while the browser reads it (removing it early fails with
   `NotFoundError`).
 - A picker consumes the click's user activation, so the destination is chosen in
-  `runItems()` *before* `connect()`: `showDirectoryPicker()` for a queue,
-  `showSaveFilePicker()` for a single "Save…". Never `await` connect/openFile first.
+  `runItem()` *before* `connect()`: `showSaveFilePicker()` for the single "Save…".
+  Never `await` connect/openFile first.
 - The browser core reaches only peers that answer WebRTC Direct; ICE failures are
   cached per client and a chunk can be unreachable from the browser while the native
   client (`ant chunk get <hash> --all-peers`) fetches it from a farther peer. Symptom:
@@ -72,7 +72,8 @@ running a real download (see "Smoke test").
   Browser throughput is ~0.5 MB/s against ~15 MB/s for `ant file download`, so a
   multi-GB file takes hours here.
 - Streaming reads skip a manifest entry's `sha256` check (buffered `download()` does it),
-  and `entry.size` is a creator hint, not a guarantee.
+  and `entry.size` is a creator hint, not a guarantee. Raw addresses carry no filename
+  or MIME type.
 - `download()` buffers the entire file and rejects above `maxMemoryBytes` (1 GB default).
   It is only the fallback for browsers without the File System Access API.
 - Secure context needed: HTTPS or localhost, `.wasm` served as `application/wasm`, and
@@ -85,11 +86,9 @@ running a real download (see "Smoke test").
 
 ## Smoke test
 
-Paste this public mainnet address (the 138,931-byte JPEG the SDK docs use), press
-"Add to queue", then "Download all…" or "Save…":
+Paste this public mainnet address (the 138,931-byte JPEG the SDK docs use) and press
+"Save…":
 
     711c7e20006ff3e0ac6c1f3063286a0c1a3e4c409642e8c526173fa60bb7078a
 
-Expect `mainnet · chain 42161` in the header and "Saved 136 KB" in the row. Manifest
-links can be produced offline from the SDK (`createManifest()`); raw addresses carry no
-filename or MIME type.
+Expect `mainnet · chain 42161` in the header and "Saved 136 KB" in the row.

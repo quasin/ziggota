@@ -3,20 +3,15 @@ import {
   AutonomiError,
   getBrowserCapabilities,
   parseManifestLink,
-  decodeManifest,
-  manifestFileName,
 } from "@withautonomi/ant-browser-sdk";
 
 const $ = (sel) => document.querySelector(sel);
 const els = {
   src: $("#src"),
-  add: $("#add"),
-  antfile: $("#antfile"),
+  save: $("#save"),
   caps: $("#caps"),
   list: $("#list"),
   empty: $("#empty"),
-  count: $("#count"),
-  all: $("#all"),
   cancel: $("#cancel"),
   clear: $("#clear"),
   status: $("#status"),
@@ -35,7 +30,6 @@ let running = false;
 
 const caps = getBrowserCapabilities();
 const canPickFile = typeof window.showSaveFilePicker === "function";
-const canPickDir = typeof window.showDirectoryPicker === "function";
 // pipeTo's requirements (bounded streaming) are what writeInWindows needs; it does
 // not call streamAndSave, whose default path also requires the save picker.
 const canPipe = caps.operations.pipeTo.available;
@@ -125,67 +119,41 @@ function makeItem({ name, path, source, size }) {
   };
 }
 
-function addEntries(entries, label) {
-  const known = new Set(items.map((it) => `${it.path}|${it.name}`));
-  let added = 0;
-  for (const entry of entries) {
-    const name = manifestFileName(entry);
-    const key = `${entry.path || ""}|${name}`;
-    if (known.has(key)) continue;
-    known.add(key);
-    items.push(makeItem({ name, path: entry.path, source: entry, size: entry.knownSize ?? entry.size }));
-    added += 1;
+async function prepareSingle(text) {
+  const line = text.trim();
+  if (!line) {
+    setStatus("Nothing to save.", "error");
+    return null;
   }
-  render();
-  setStatus(`${label}: added ${added} file${added === 1 ? "" : "s"}.`);
-}
-
-async function addFromText(text) {
-  const lines = text.split(/\s+/).map((s) => s.trim()).filter(Boolean);
-  if (!lines.length) return setStatus("Nothing to add.", "error");
-
-  const single = [];
-  const manifestEntries = [];
-  for (const line of lines) {
-    try {
-      const parsed = await parseManifestLink(line);
-      if (parsed.kind === "file") {
-        single.push(makeItem({ name: `${line.slice(-16)}`, path: line, source: parsed.address }));
-      } else {
-        for (const entry of parsed.manifest.entries) manifestEntries.push(entry);
-      }
-    } catch (err) {
-      setStatus(`Rejected input: ${describeError(err)}`, "error");
-      return;
-    }
+  if (/\s/.test(line)) {
+    setStatus("Enter one address or link only.", "error");
+    return null;
   }
 
-  const known = new Set(items.map((it) => `${it.path}|${it.name}`));
-  for (const it of single) {
-    if (known.has(`${it.path}|${it.name}`)) continue;
-    known.add(`${it.path}|${it.name}`);
-    items.push(it);
+  let parsed;
+  try {
+    parsed = await parseManifestLink(line);
+  } catch (err) {
+    setStatus(`Rejected input: ${describeError(err)}`, "error");
+    return null;
   }
-  if (manifestEntries.length) {
-    addEntries(manifestEntries, "Manifest");
-  } else {
-    render();
-    setStatus(`Added ${single.length} file${single.length === 1 ? "" : "s"}.`);
+  if (parsed.kind !== "file") {
+    setStatus("Manifest links hold multiple files; paste a single file address instead.", "error");
+    return null;
   }
+
+  items.length = 0;
+  const item = makeItem({ name: line.slice(-16), path: line, source: parsed.address });
+  items.push(item);
   els.src.value = "";
-}
-
-async function addFromAntFile(file) {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const manifest = await decodeManifest(bytes);
-  addEntries(manifest.entries, `Manifest ${file.name}`);
+  render();
+  return item;
 }
 
 function render() {
   els.list.textContent = "";
   els.empty.hidden = items.length > 0;
-  els.count.textContent = `${items.length} file${items.length === 1 ? "" : "s"}`;
-  els.all.disabled = running || items.length === 0;
+  els.save.disabled = running;
   els.cancel.disabled = !running;
 
   for (const item of items) {
@@ -201,15 +169,6 @@ function render() {
     meta.className = "item-meta";
     meta.textContent = item.size ? fmtBytes(item.size) : "";
 
-    const actions = document.createElement("div");
-    actions.className = "item-actions";
-    const saveBtn = document.createElement("button");
-    saveBtn.type = "button";
-    saveBtn.textContent = "Save…";
-    saveBtn.disabled = running || item.status === "running";
-    saveBtn.addEventListener("click", () => runItems([item], null));
-    actions.append(saveBtn, meta);
-
     const bar = document.createElement("div");
     bar.className = "bar";
     const fill = document.createElement("i");
@@ -219,7 +178,7 @@ function render() {
     state.className = "state";
     state.dataset.id = `${item.id}-state`;
 
-    li.append(name, actions, bar, state);
+    li.append(name, meta, bar, state);
     els.list.append(li);
     paint(item);
   }
@@ -343,14 +302,6 @@ async function purgeOpfs() {
   }
 }
 
-async function fileHandleFor(dirHandle, item) {
-  const parts = safePath(item);
-  const last = parts.pop();
-  let dir = dirHandle;
-  for (const part of parts) dir = await dir.getDirectoryHandle(part, { create: true });
-  return dir.getFileHandle(last, { create: true });
-}
-
 async function anchorSave(blob, name, revokeMs = 60_000) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -426,15 +377,15 @@ async function writeInWindows(c, item, handle, signal) {
   }
 }
 
-async function downloadOne(c, item, dirHandle, saveHandle, signal) {
+async function downloadOne(c, item, saveHandle, signal) {
   item.status = "running";
   item.startedAt = performance.now();
   item.sample = { t: performance.now(), bytes: 0, speed: 0 };
   item.message = "Opening…";
   paint(item);
 
-  if (saveHandle || dirHandle || canOpfs) {
-    let handle = saveHandle ?? (dirHandle ? await fileHandleFor(dirHandle, item) : null);
+  if (saveHandle || canOpfs) {
+    let handle = saveHandle;
     let staged = false;
     if (!handle) {
       handle = await opfsTempHandle(item);
@@ -471,26 +422,22 @@ async function downloadOne(c, item, dirHandle, saveHandle, signal) {
   paint(item);
 }
 
-async function runItems(queue, dirHandle) {
+async function runItem(item) {
   if (running) return;
   running = true;
   runController = new AbortController();
   const signal = runController.signal;
   render();
 
-  const total = queue.length;
-  let done = 0;
-  let failed = 0;
-
   try {
     // Ask for the destination before awaiting anything else: the picker needs
     // the click's user activation, and connect() spends it.
     let saveHandle = null;
-    if (canPickFile && !dirHandle && total === 1) {
+    if (canPickFile) {
       try {
         saveHandle = await window.showSaveFilePicker({
           id: "ziggota-save",
-          suggestedName: suggestName(queue[0]),
+          suggestedName: suggestName(item),
         });
       } catch (err) {
         if (err?.name === "AbortError") return setStatus("Save cancelled.");
@@ -502,27 +449,20 @@ async function runItems(queue, dirHandle) {
     setStatus("Connecting to Autonomi mainnet…");
     const c = await connect();
 
-    for (const item of queue) {
-      if (signal.aborted) {
+    try {
+      await downloadOne(c, item, saveHandle, signal);
+      setStatus("Done: file saved.");
+    } catch (err) {
+      if (signal.aborted || err?.name === "AbortError") {
         item.status = "cancelled";
-        paint(item);
-        continue;
+        setStatus("Cancelled.");
+      } else {
+        item.status = "error";
+        item.message = describeError(err);
+        setStatus(`Failed: ${item.message}`, "error");
       }
-      try {
-        await downloadOne(c, item, dirHandle, saveHandle, signal);
-        done += 1;
-      } catch (err) {
-        if (signal.aborted || err?.name === "AbortError") {
-          item.status = "cancelled";
-        } else {
-          item.status = "error";
-          item.message = describeError(err);
-          failed += 1;
-        }
-        item.endedAt = performance.now();
-        paint(item);
-      }
-      setStatus(`${done + failed} of ${total} finished`);
+      item.endedAt = performance.now();
+      paint(item);
     }
   } catch (err) {
     if (!signal.aborted) setStatus(`Stopped: ${describeError(err)}`, "error");
@@ -530,40 +470,24 @@ async function runItems(queue, dirHandle) {
     running = false;
     runController = null;
     render();
-    if (!failed && done) setStatus(`Done: ${done} file${done === 1 ? "" : "s"} saved.`);
-    else if (failed) setStatus(`${done} saved, ${failed} failed.`, "error");
   }
-}
-
-async function startAll() {
-  if (!items.length) return;
-  let dirHandle = null;
-  if (canPickDir) {
-    try {
-      dirHandle = await window.showDirectoryPicker({ id: "ziggota-downloads", mode: "readwrite" });
-    } catch (err) {
-      if (err?.name === "AbortError") return setStatus("Folder selection cancelled.");
-      setStatus(`Folder picker failed: ${describeError(err)} — falling back to per-file save dialogs.`, "error");
-    }
-  }
-  await runItems(items.filter((it) => it.status !== "done"), dirHandle);
 }
 
 // ---------- wiring ----------
 
-els.add.addEventListener("click", () => {
-  addFromText(els.src.value).catch((err) => setStatus(describeError(err), "error"));
+els.save.addEventListener("click", () => {
+  if (running) return;
+  prepareSingle(els.src.value)
+    .then((item) => {
+      if (item) return runItem(item);
+    })
+    .catch((err) => setStatus(describeError(err), "error"));
 });
 els.src.addEventListener("keydown", (event) => {
-  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") els.add.click();
-});
-els.antfile.addEventListener("change", () => {
-  const file = els.antfile.files?.[0];
-  if (file) addFromAntFile(file).catch((err) => setStatus(describeError(err), "error"));
-  els.antfile.value = "";
-});
-els.all.addEventListener("click", () => {
-  startAll().catch((err) => setStatus(describeError(err), "error"));
+  if (event.key === "Enter") {
+    event.preventDefault();
+    els.save.click();
+  }
 });
 els.cancel.addEventListener("click", () => {
   runController?.abort();
@@ -572,17 +496,16 @@ els.cancel.addEventListener("click", () => {
 els.clear.addEventListener("click", () => {
   if (running) return;
   items.length = 0;
+  els.src.value = "";
   render();
   setStatus("");
 });
 
-els.caps.textContent = canPipe && canPickDir
-  ? "Streaming downloads · one folder prompt for the whole queue"
-  : canPipe && canPickFile
-    ? "Streaming downloads · one save dialog per file"
-    : canOpfs
-      ? "Streaming downloads via browser storage (OPFS) · then the browser save dialog"
-      : "No streaming support: files are buffered in memory (1 GB cap) then downloaded";
+els.caps.textContent = canPipe && canPickFile
+  ? "Streaming download · one save dialog"
+  : canOpfs
+    ? "Streaming download via browser storage (OPFS) · then the browser save dialog"
+    : "No streaming support: file is buffered in memory (1 GB cap) then downloaded";
 
 render();
 if (canOpfs) purgeOpfs();
