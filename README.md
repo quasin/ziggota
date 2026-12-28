@@ -15,8 +15,8 @@ public files are free.
 - Manifest links are decoded offline: the file list appears before any network call.
 - **Download all…** asks for a folder once, then streams every file straight to disk
   with bounded memory (no 1 GB buffering), honouring subdirectories from the manifest.
-- Files download in parallel (1–6 at a time); each row shows progress, speed and ETA,
-  and the run can be cancelled.
+- Files download one at a time; each row shows progress, speed and ETA, and the run
+  can be cancelled.
 - Browsers without the File System Access API (Firefox, older Safari) stream each file
   through a service worker attachment (`ziggota-sw.js`), so the browser's download
   manager writes it directly to disk with no memory or storage-quota limit. OPFS is

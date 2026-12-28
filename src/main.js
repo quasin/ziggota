@@ -19,7 +19,6 @@ const els = {
   all: $("#all"),
   cancel: $("#cancel"),
   clear: $("#clear"),
-  par: $("#par"),
   status: $("#status"),
   net: $("#net"),
 };
@@ -665,7 +664,6 @@ async function runItems(queue, dirHandle) {
   const total = queue.length;
   let done = 0;
   let failed = 0;
-  const parallel = Math.max(1, Number(els.par.value) || 1);
 
   try {
     // Ask for the destination before awaiting anything else: the picker needs
@@ -686,33 +684,28 @@ async function runItems(queue, dirHandle) {
     setStatus("Connecting to Autonomi mainnet…");
     const c = await connect();
 
-    let cursor = 0;
-    const workers = Array.from({ length: Math.min(parallel, total) }, async () => {
-      while (cursor < queue.length) {
-        const item = queue[cursor++];
-        if (signal.aborted) {
-          item.status = "cancelled";
-          paint(item);
-          continue;
-        }
-        try {
-          await downloadOne(c, item, dirHandle, saveHandle, signal);
-          done += 1;
-        } catch (err) {
-          if (signal.aborted || err?.name === "AbortError") {
-            item.status = "cancelled";
-          } else {
-            item.status = "error";
-            item.message = describeError(err);
-            failed += 1;
-          }
-          item.endedAt = performance.now();
-          paint(item);
-        }
-        setStatus(`${done + failed} of ${total} finished · ${parallel} parallel`);
+    for (const item of queue) {
+      if (signal.aborted) {
+        item.status = "cancelled";
+        paint(item);
+        continue;
       }
-    });
-    await Promise.all(workers);
+      try {
+        await downloadOne(c, item, dirHandle, saveHandle, signal);
+        done += 1;
+      } catch (err) {
+        if (signal.aborted || err?.name === "AbortError") {
+          item.status = "cancelled";
+        } else {
+          item.status = "error";
+          item.message = describeError(err);
+          failed += 1;
+        }
+        item.endedAt = performance.now();
+        paint(item);
+      }
+      setStatus(`${done + failed} of ${total} finished`);
+    }
   } catch (err) {
     if (!signal.aborted) setStatus(`Stopped: ${describeError(err)}`, "error");
   } finally {
