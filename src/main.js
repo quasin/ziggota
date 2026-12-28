@@ -44,6 +44,10 @@ const canPipe = caps.operations.pipeTo.available;
 // stream to disk: stage the file in the origin-private file system, then hand the
 // browser a File-backed download, which stays out of page memory.
 const canOpfs = canPipe && typeof navigator?.storage?.getDirectory === "function";
+// Browsers without the File System Access API can still stream to disk through a
+// service worker attachment (no storage quota, no in-memory copy). OPFS is only
+// the fallback when service workers are unavailable.
+const canSw = canPipe && caps.features.serviceWorker && caps.features.secureContext;
 
 // ---------- formatting ----------
 
@@ -365,6 +369,168 @@ async function anchorSave(blob, name, revokeMs = 60_000) {
   setTimeout(() => URL.revokeObjectURL(url), revokeMs);
 }
 
+let streamWorkerPromise = null;
+
+function serviceWorkerForStreams() {
+  if (!canSw) return Promise.resolve(null);
+  if (!streamWorkerPromise) {
+    streamWorkerPromise = (async () => {
+      try {
+        const base = new URL("./", location.href);
+        const script = new URL("ziggota-sw.js", base);
+        const reg = await navigator.serviceWorker.register(script, { scope: base.pathname });
+        await navigator.serviceWorker.ready;
+        return reg.active ?? reg.waiting ?? null;
+      } catch {
+        streamWorkerPromise = null;
+        return null;
+      }
+    })();
+  }
+  return streamWorkerPromise;
+}
+
+// Streams through ziggota-sw.js: the worker answers a hidden-iframe navigation
+// with a Content-Disposition stream and pulls 4 MiB windows over a MessagePort.
+// The browser's download manager writes the bytes as they arrive, so neither
+// page memory nor OPFS quota limits the file size.
+async function swStreamDownload(c, item, signal) {
+  const worker = await serviceWorkerForStreams();
+  if (!worker) return false;
+
+  const reader = await c.openFile(item.source, { signal });
+  item.total = reader.size;
+  const id = crypto.randomUUID();
+  const name = suggestName(item);
+  const channel = new MessageChannel();
+  const port = channel.port1;
+
+  let iframe = null;
+  let cleaned = false;
+  let offset = 0;
+
+  let settle;
+  const outcome = new Promise((resolve, reject) => {
+    settle = { resolve, reject };
+  });
+
+  const cleanup = (keepFrame = false) => {
+    if (cleaned) return;
+    cleaned = true;
+    signal?.removeEventListener("abort", onAbort);
+    if (iframe) {
+      // Removing the iframe right after the stream closes can abort the
+      // download manager's final commit; leave it in place briefly.
+      if (keepFrame) setTimeout(() => iframe.remove(), 60_000);
+      else iframe.remove();
+    }
+    try {
+      port.close();
+    } catch {
+      // Port already closed.
+    }
+  };
+
+  const cancelRemote = () => worker.postMessage({ type: "ziggota-cancel", id });
+
+  const abort = (reason) => {
+    if (cleaned) return;
+    cancelRemote();
+    try {
+      port.postMessage({ type: "cancel" });
+    } catch {
+      // Port already closed.
+    }
+    cleanup();
+    settle.reject(reason);
+  };
+
+  const onAbort = () => abort(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  signal?.addEventListener("abort", onAbort, { once: true });
+
+  let registeredResolve;
+  const registered = new Promise((resolve) => {
+    registeredResolve = resolve;
+  });
+
+  port.onmessage = async (event) => {
+    const msg = event.data;
+    if (!msg || cleaned) return;
+    if (msg.type === "registered") {
+      registeredResolve();
+    } else if (msg.type === "pull") {
+      try {
+        if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
+        if (offset >= reader.size) {
+          port.postMessage({ type: "done" });
+          return;
+        }
+        const length = Math.min(WINDOW_BYTES, reader.size - offset);
+        const bytes = await readWindow(reader, offset, length, signal, item);
+        if (cleaned) return;
+        const buffer = bytes.byteLength === bytes.buffer.byteLength
+          ? bytes.buffer
+          : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        offset += bytes.byteLength;
+        trackProgress(item, { unit: "bytes", completed: offset, total: reader.size });
+        port.postMessage({ type: "chunk", buffer }, [buffer]);
+      } catch (err) {
+        if (cleaned) return;
+        port.postMessage({ type: "error", message: describeError(err) });
+      }
+    } else if (msg.type === "done") {
+      item.completed = offset;
+      cleanup(true);
+      settle.resolve();
+    } else if (msg.type === "error") {
+      cleanup();
+      settle.reject(new Error(msg.message || "Download failed"));
+    } else if (msg.type === "cancel") {
+      cleanup();
+      settle.reject(new DOMException("Download cancelled", "AbortError"));
+    }
+  };
+
+  let ackTimer = null;
+  try {
+    worker.postMessage({
+      type: "ziggota-register",
+      id,
+      name,
+      size: reader.size,
+      contentType: reader.contentType,
+    }, [channel.port2]);
+
+    await new Promise((resolve, reject) => {
+      ackTimer = setTimeout(() => reject(new Error("Stream worker did not acknowledge the download")), 10_000);
+      registered.then(resolve);
+    });
+    clearTimeout(ackTimer);
+    ackTimer = null;
+
+    iframe = document.createElement("iframe");
+    iframe.hidden = true;
+    iframe.src = `${workerScope()}__ziggota_download/${id}`;
+    document.body.append(iframe);
+    await outcome;
+  } catch (err) {
+    if (!cleaned) abort(err);
+    throw err;
+  } finally {
+    if (ackTimer) clearTimeout(ackTimer);
+    if (!cleaned) cancelRemote();
+    cleanup();
+    reader.close();
+  }
+  return true;
+}
+
+function workerScope() {
+  // The registration scope is the directory holding ziggota-sw.js, which is
+  // where the worker intercepts fetch; it is not exposed on the worker itself.
+  return new URL("./", location.href).href;
+}
+
 // The SDK's pipeTo()/streamAndSave() is a single pass: one chunk the browser's
 // WebRTC peers cannot serve aborts the whole transfer, however much is already
 // written. Reading fixed windows instead lets a window be retried on its own,
@@ -436,29 +602,27 @@ async function downloadOne(c, item, dirHandle, saveHandle, signal) {
   item.message = "Opening…";
   paint(item);
 
-  if (saveHandle || dirHandle || canOpfs) {
-    let handle = saveHandle ?? (dirHandle ? await fileHandleFor(dirHandle, item) : null);
-    let staged = false;
-    if (!handle) {
-      handle = await opfsTempHandle(item);
-      staged = true;
-    }
+  if (saveHandle || dirHandle) {
+    const handle = saveHandle ?? await fileHandleFor(dirHandle, item);
+    await writeInWindows(c, item, handle, signal);
+  } else if (canSw && await swStreamDownload(c, item, signal)) {
+    // Saved by the browser's download manager via the service worker stream.
+  } else if (canOpfs) {
+    const handle = await opfsTempHandle(item);
     let wrote = false;
     try {
       await writeInWindows(c, item, handle, signal);
       wrote = true;
     } finally {
       // A failed/cancelled stage is never handed to the browser, so remove it.
-      if (staged && !wrote) await dropOpfsEntry(handle);
+      if (!wrote) await dropOpfsEntry(handle);
     }
-    if (staged) {
-      // Hand the browser a File backed by OPFS storage; it triggers its own
-      // download/save without the whole file passing through page memory. The
-      // OPFS entry stays alive: the browser reads the File after this click.
-      anchorSave(await handle.getFile(), suggestName(item), 30 * 60_000);
-    }
+    // Hand the browser a File backed by OPFS storage; it triggers its own
+    // download/save without the whole file passing through page memory. The
+    // OPFS entry stays alive: the browser reads the File after this click.
+    anchorSave(await handle.getFile(), suggestName(item), 30 * 60_000);
   } else {
-    // No File System Access API: buffered download, still memory-capped by the SDK.
+    // No streaming support: buffered download, still memory-capped by the SDK.
     const result = await c.download(item.source, {
       signal,
       onProgress: (event) => trackProgress(item, event),
@@ -588,9 +752,11 @@ els.caps.textContent = canPipe && canPickDir
   ? "Streaming downloads · one folder prompt for the whole queue"
   : canPipe && canPickFile
     ? "Streaming downloads · one save dialog per file"
-    : canOpfs
-      ? "Streaming downloads via browser storage (OPFS) · then the browser save dialog"
-      : "No streaming support: files are buffered in memory (1 GB cap) then downloaded";
+    : canSw
+      ? "Streaming downloads · the browser saves each file as it arrives"
+      : canOpfs
+        ? "Streaming downloads via browser storage (OPFS) · then the browser save dialog"
+        : "No streaming support: files are buffered in memory (1 GB cap) then downloaded";
 
 render();
 if (canOpfs) purgeStaleOpfs();

@@ -23,7 +23,10 @@ running a real download (see "Smoke test").
     index.html            markup only; all behaviour lives in src/main.js
     src/main.js           client lifecycle, queue, download orchestration, DOM updates
     src/style.css         dark theme, CSS custom properties on :root
-    vite.config.js        optimizeDeps.exclude for the SDK (required — see Pitfalls)
+    ziggota-sw.js         service worker streaming fallback downloads (repo root)
+    vite.config.js        optimizeDeps.exclude for the SDK (required — see Pitfalls);
+                          serves/copies ziggota-sw.js
+    ziggota.html          generated single-file build, served by GitHub Pages
     dist/                 build output, generated; never edit by hand
 
 ## Conventions
@@ -58,10 +61,15 @@ running a real download (see "Smoke test").
   WebRTC peer set is missing costs seconds instead of the whole file.
 - Gate streaming on `getBrowserCapabilities().operations.pipeTo.available`, not
   `streamAndSave.available`: the latter also requires `showSaveFilePicker`, which
-  Firefox lacks. Without the File System Access API, `downloadOne()` stages the file
-  in OPFS and hands the browser the resulting `File` via an anchor download; keeping
-  the OPFS entry alive while the browser reads it (removing it early fails with
-  `NotFoundError`).
+  Firefox lacks. Without the File System Access API, `downloadOne()` streams through
+  `ziggota-sw.js` (a hidden iframe gets a Content-Disposition stream, pulled 4 MiB at
+  a time over a MessagePort), so no page memory or OPFS quota is involved. Removing
+  the iframe right after the stream closes can abort the download's final commit —
+  leave it in place briefly. OPFS staging stays as a fallback when service workers
+  are unavailable; keep OPFS entries alive while the browser reads them (removing
+  them early fails with `NotFoundError`). The worker file lives at the repo root and
+  is served/copied by a small Vite plugin, so the root-hosted single-file build finds
+  it too.
 - A picker consumes the click's user activation, so the destination is chosen in
   `runItems()` *before* `connect()`: `showDirectoryPicker()` for a queue,
   `showSaveFilePicker()` for a single "Save…". Never `await` connect/openFile first.
