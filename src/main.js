@@ -501,11 +501,34 @@ els.clear.addEventListener("click", () => {
   setStatus("");
 });
 
+function addressFromUrl() {
+  const params = new URLSearchParams(location.search);
+  for (const key of ["address", "file", "src", "url"]) {
+    const value = params.get(key);
+    if (value && value.trim()) return value.trim();
+  }
+  if (location.hash.length > 1) {
+    const raw = location.hash.slice(1);
+    try {
+      return decodeURIComponent(raw).trim();
+    } catch {
+      return raw.trim();
+    }
+  }
+  return "";
+}
+
 els.caps.textContent = canPipe && canPickFile
   ? "Streaming download · one save dialog"
   : canOpfs
     ? "Streaming download via browser storage (OPFS) · then the browser save dialog"
     : "No streaming support: file is buffered in memory (1 GB cap) then downloaded";
+
+const fromUrl = addressFromUrl();
+if (fromUrl) {
+  els.src.value = fromUrl;
+  setStatus("Address loaded from URL. Press Save….");
+}
 
 render();
 if (canOpfs) purgeOpfs();

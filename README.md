@@ -10,7 +10,9 @@ public files are free.
 
 ## What it does
 
-- Paste one public address or `ant://<address>` link and press **Save…**.
+- Paste one public address or `ant://<address>` link and press **Save…**. The address
+  can also be passed in the page URL (`?address=…`, `?file=…`, `?src=…`, `?url=…` or
+  `#<address>`); it is filled into the input on load.
 - The file streams straight to disk with bounded memory (no 1 GB buffering); manifest
   links and `.ant` manifests are not accepted — only a single file at a time.
 - The row shows progress, speed and ETA, and the download can be cancelled.
